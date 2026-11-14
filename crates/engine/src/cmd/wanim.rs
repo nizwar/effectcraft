@@ -22,7 +22,7 @@ use crate::{EngineError, Result, Session, cmd};
 /// The settings-folder entry that holds the official key (64 hexadecimal characters).
 pub const OFFICIAL_KEY_FILE: &str = "wanim_official_key.txt";
 
-fn err(e: effectcraft_wanim::Error) -> EngineError {
+pub(super) fn err(e: effectcraft_wanim::Error) -> EngineError {
     EngineError::Other(e.to_string())
 }
 
@@ -32,7 +32,7 @@ pub const BUILT_IN_KEY: Option<&str> = option_env!("EFFECTCRAFT_WANIM_OFFICIAL_K
 
 /// The custom `key` parameter, else the official key from the settings folder, else the one built
 /// in (`built_in`).
-fn key(s: &Session, p: &Value, built_in: Option<&str>) -> Result<Key> {
+pub(super) fn key(s: &Session, p: &Value, built_in: Option<&str>) -> Result<Key> {
     if let Some(hex) = str_p(p, "key") {
         return Key::custom(hex).map_err(err);
     }
@@ -61,43 +61,10 @@ fn int_p(p: &Value, k: &str, lo: u32, hi: u32, default: u32) -> Result<u32> {
 const MAX_ANIMATIONS: usize = 256;
 
 /// The comp markers that have a duration and a comment, as animations: the comment is the key,
-/// or the key followed by `loop` for an animation that repeats (`idle loop`). The animation runs
-/// from the marker's frame to the last frame its duration covers.
+/// or the key followed by `loop` for an animation that repeats (`idle loop`).
 fn marker_ranges(comp: &Comp) -> Result<Vec<Range>> {
-    let rate = comp.frame_rate;
-    let last_frame = rate.frame_at(comp.duration) - 1;
-    let mut markers: Vec<_> = comp.markers.iter().filter(|m| m.duration > effectcraft_time::Tick::ZERO && !m.comment.trim().is_empty()).collect();
-    markers.sort_by_key(|m| m.time);
-    let mut out = Vec::with_capacity(markers.len());
-    for m in markers {
-        let mut words = m.comment.split_whitespace();
-        let key = words.next().unwrap_or_default();
-        let looped = match (words.next(), words.next()) {
-            (None, _) => false,
-            (Some(w), None) if w.eq_ignore_ascii_case("loop") => true,
-            _ => {
-                return Err(bad(
-                    "file.exportWanim",
-                    format!(
-                        "the comp marker at {:.3} s is commented `{}`: with `animations: \"markers\"`, a marker with a duration is commented with its animation key, or the key and `loop`",
-                        m.time.seconds(),
-                        m.comment.chars().take(80).collect::<String>()
-                    ),
-                ));
-            }
-        };
-        let first = rate.frame_at(m.time);
-        let end = rate.frame_at(effectcraft_time::Tick(m.time.0.saturating_add(m.duration.0)));
-        // A marker shorter than a frame is that frame; one that runs past the comp ends with it.
-        out.push(Range { key: key.to_string(), looped, first, last: (end - 1).min(last_frame).max(first) });
-    }
-    if out.is_empty() {
-        return Err(bad(
-            "file.exportWanim",
-            "`animations: \"markers\"` needs comp markers that have a duration and are commented with an animation key (markers.set {new: true, time, duration, comment})",
-        ));
-    }
-    Ok(out)
+    let list = effectcraft_wanim::plan::marker_ranges(comp, false, "`animations: \"markers\"`").map_err(|e| bad("file.exportWanim", e))?;
+    Ok(list.into_iter().map(|(r, _)| r).collect())
 }
 
 /// The `animations` parameter: absent (one animation, `main`), `"markers"`, or a list of

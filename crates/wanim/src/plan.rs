@@ -19,7 +19,7 @@ use std::hash::{Hash, Hasher};
 
 use effectcraft_color::BlendMode;
 use effectcraft_geom::{Mat3, vec2};
-use effectcraft_project::{ItemId, Quality};
+use effectcraft_project::{Comp, ItemId, Quality};
 use effectcraft_render::{EvalCtx, Renderer, frame_size};
 use effectcraft_time::Tick;
 
@@ -243,6 +243,51 @@ pub struct Range {
     /// Composition frames, both inclusive (frame 0 starts at comp time 0).
     pub first: i64,
     pub last: i64,
+}
+
+/// The comp markers that have a duration and a comment, as animations, in time order: the
+/// comment is the key, followed by `loop` for an animation that repeats (`idle loop`) and, where
+/// the format has it (`allow_next`), `next=<key>` for the animation that follows (`intro
+/// next=idle`). The animation runs from the marker's frame to the last frame its duration covers.
+/// Each animation comes with its `next`. Errors name the marker; `option` is how the caller's
+/// parameter asks for markers.
+pub fn marker_ranges(comp: &Comp, allow_next: bool, option: &str) -> std::result::Result<Vec<(Range, Option<String>)>, String> {
+    let rate = comp.frame_rate;
+    let last_frame = rate.frame_at(comp.duration) - 1;
+    let mut markers: Vec<_> = comp.markers.iter().filter(|m| m.duration > Tick::ZERO && !m.comment.trim().is_empty()).collect();
+    markers.sort_by_key(|m| m.time);
+    let mut out = Vec::with_capacity(markers.len());
+    for m in markers {
+        let mut words = m.comment.split_whitespace();
+        let key = words.next().unwrap_or_default();
+        let (mut looped, mut next) = (false, None);
+        let mut ok = true;
+        for w in words {
+            match w.split_once('=') {
+                None if w.eq_ignore_ascii_case("loop") && !looped => looped = true,
+                Some((k, v)) if allow_next && k.eq_ignore_ascii_case("next") && !v.is_empty() && next.is_none() => next = Some(v.to_string()),
+                _ => ok = false,
+            }
+        }
+        if !ok {
+            let form = if allow_next { "the key, `loop` and `next=<key>`" } else { "the key and `loop`" };
+            return Err(format!(
+                "the comp marker at {:.3} s is commented `{}`: with {option}, a marker with a duration is commented with its animation key, or {form}",
+                m.time.seconds(),
+                m.comment.chars().take(80).collect::<String>()
+            ));
+        }
+        let first = rate.frame_at(m.time);
+        let end = rate.frame_at(Tick(m.time.0.saturating_add(m.duration.0)));
+        // A marker shorter than a frame is that frame; one that runs past the comp ends with it.
+        out.push((Range { key: key.to_string(), looped, first, last: (end - 1).min(last_frame).max(first) }, next));
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "{option} needs comp markers that have a duration and are commented with an animation key (markers.set {{new: true, time, duration, comment}})"
+        ));
+    }
+    Ok(out)
 }
 
 /// How one composition frame is stored, kept so that a frame two animations show is planned once.
