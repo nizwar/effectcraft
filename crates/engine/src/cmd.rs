@@ -81,6 +81,7 @@ pub(crate) mod vr_editor;
 mod wanim;
 mod warp_cmds;
 pub(crate) mod watch_folder;
+mod wvap;
 #[cfg(test)]
 pub(crate) use app_more::report_text as report_text_for_tests;
 pub(crate) use app_more::view_command;
@@ -221,6 +222,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(relink_moved::specs());
         v.extend(lottie::specs());
         v.extend(wanim::specs());
+        v.extend(wvap::specs());
         v.extend(aep::specs());
         v.extend(import_project::specs());
         v.extend(timeline::specs());

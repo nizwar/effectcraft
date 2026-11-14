@@ -539,6 +539,35 @@ fn export_wanim_form(s: &effectcraft_engine::Session) -> (String, Vec<Field>) {
     )
 }
 
+/// File ▸ Export ▸ WVAP…: the file, the quality, where the animations come from, the encoder and
+/// the video and alpha sizes.
+fn export_wvap_form(s: &effectcraft_engine::Session) -> (String, Vec<Field>) {
+    let name = s.active_comp_id().and_then(|c| s.project.item(c)).map(|i| i.name.clone()).unwrap_or_else(|| "Animation".into());
+    let dir = s.path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(|d| d.to_path_buf()).unwrap_or_default();
+    let path = dir.join(format!("{name}.wvap")).to_string_lossy().to_string();
+    (
+        "Export WVAP".into(),
+        vec![
+            Field::save_path("path", "File", &path),
+            Field::choice("quality", "Quality", &[("Balanced", json!("balanced")), ("Small file", json!("small")), ("High", json!("high"))], 0),
+            Field::choice("animations", "Animations", &[("One animation: main", Value::Null), ("Comp markers with a duration", json!("markers"))], 0),
+            Field::note(
+                "animationsNote",
+                "A comp marker with a duration is one animation: its comment is the key, then \"loop\" or \"next=<key>\" (intro next=idle). A marker without a duration commented event:<name> is an event. Layers named {{key}} are slots.",
+            ),
+            Field::choice(
+                "encoder",
+                "Encoder",
+                &[("x265 when installed, else built in", json!("auto")), ("x265", json!("x265")), ("Built in", json!("builtin"))],
+                0,
+            ),
+            Field::num("scale", "Video size (0-1)", 1.0),
+            Field::choice("alphaScale", "Alpha size", &[("Half", json!(0.5)), ("Full", json!(1.0))], 0),
+            Field::bool("workArea", "Work area only", false),
+        ],
+    )
+}
+
 /// If `id` is a dialog command invoked without its parameters, open its form and return true.
 pub fn open_form(app: &mut EffectcraftApp, id: &str, p: &Value) -> bool {
     let s = &app.session;
@@ -807,6 +836,8 @@ pub fn open_form(app: &mut EffectcraftApp, id: &str, p: &Value) -> bool {
         }
         // File ▸ Export ▸ WANIM…
         "file.exportWanim" if !has(p, &["path"]) => export_wanim_form(s),
+        // File ▸ Export ▸ WVAP…
+        "file.exportWvap" if !has(p, &["path"]) => export_wvap_form(s),
         "file.importPlaceholder" | "file.replaceWithPlaceholder" if p.as_object().is_none_or(|m| m.is_empty()) => (
             "New Placeholder".into(),
             vec![
@@ -1152,6 +1183,28 @@ mod tests {
         assert!(params.get("animationsNote").is_none());
         let animations = f.fields.iter().find(|f| f.key == "animations").unwrap();
         assert!(matches!(&animations.kind, FieldKind::Choice { options, .. } if options[1].1 == json!("markers")));
+    }
+
+    /// File ▸ Export ▸ WVAP… opens a form: balanced quality, one animation, the encoder picked
+    /// automatically, full-size video and half-size alpha unless changed.
+    #[test]
+    fn wvap_export_dialog() {
+        let mut app = EffectcraftApp::new(effectcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx, &app.tokens, crate::i18n::language(&app));
+        app.session.execute("comp.new", json!({"name": "Gift", "width": 64, "height": 36, "frameRate": 25, "duration": 1})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, "file.exportWvap", json!({})).unwrap();
+        assert!(matches!(app.dialog, Some(Dialog::Form)));
+        let f = &app.dialog_state.form;
+        assert_eq!(f.command, "file.exportWvap");
+        assert!(matches!(&f.fields[0].kind, FieldKind::SavePath(p) if p.ends_with("Gift.wvap")));
+        let params = f.params();
+        assert_eq!(
+            (&params["quality"], &params["encoder"], &params["scale"], &params["alphaScale"]),
+            (&json!("balanced"), &json!("auto"), &json!(1.0), &json!(0.5))
+        );
+        assert!(params["animations"].is_null(), "one animation, main");
+        assert!(params.get("animationsNote").is_none());
     }
 
     /// File ▸ Export ▸ Adobe Premiere Pro Project… opens a form that says it writes Final Cut Pro
