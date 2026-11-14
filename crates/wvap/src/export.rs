@@ -37,7 +37,9 @@ const KEEP_BYTES: usize = 1 << 30;
 pub struct Options {
     pub key: Key,
     pub nonces: Nonces,
-    /// Video size relative to the canvas: above 0, at most 1.
+    /// Video size relative to the canvas: above 0, at most 2. Above 1 the colour is enlarged
+    /// (each pixel repeated), which keeps the chroma of thin coloured details that 4:2:0 would
+    /// otherwise average away.
     pub scale: f64,
     /// Alpha region size relative to the colour region: 0.5 (default) or 1.
     pub alpha_scale: f64,
@@ -332,10 +334,7 @@ fn peak_kbps(sizes: &[u64], fps: f64) -> u64 {
 
 /// Everything the encoder pass needs to build a picture.
 struct Frames<'a> {
-    video: &'a Renderer<'a>,
-    comp: ItemId,
-    rate: effectcraft_time::FrameRate,
-    numbers: &'a [i64],
+    render: &'a mut dyn FnMut(u32) -> Result<Image>,
     kept: HashMap<u32, Shot>,
     content: Rect,
     layout: &'a Layout,
@@ -346,10 +345,7 @@ impl Frames<'_> {
     fn picture(&mut self, f: u32) -> Result<Picture> {
         let shot = match self.kept.remove(&f) {
             Some(s) => s,
-            None => {
-                let n = *self.numbers.get(f as usize).ok_or_else(|| Error::Format("frame out of range".into()))?;
-                shoot(&self.video.comp_frame(self.comp, self.rate.tick_of(n))).0
-            }
+            None => shoot(&(self.render)(f)?).0,
         };
         let c = self.content;
         let (cw, ch) = (c.w as usize, c.h as usize);
@@ -389,11 +385,9 @@ impl Frames<'_> {
 /// the export by returning `false`.
 pub fn export(src: &Source, comp: ItemId, o: &Options, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Written> {
     let c = src.project.comp(comp).ok_or_else(|| Error::Format("composition not found".into()))?;
-    if !(o.scale.is_finite() && o.scale > 0.0 && o.scale <= 1.0) || !(o.alpha_scale == 0.5 || o.alpha_scale == 1.0) {
-        return Err(Error::Format("`scale` is above 0 and at most 1, `alphaScale` 0.5 or 1".into()));
-    }
+    check_options(o)?;
     let tl = timeline::plan(c, &o.animations, &o.events, o.every_nth, o.span)?;
-    let (fps_num, fps_den, fps) = frames_per_second(c, tl.nth)?;
+    let fps = frames_per_second(c, tl.nth)?;
     let frames = tl.frames();
     let cache = LayerCache::default();
     let probe = renderer(src.project, src, &cache);
@@ -408,67 +402,151 @@ pub fn export(src: &Source, comp: ItemId, o: &Options, progress: &mut dyn FnMut(
         done += n;
         progress(done, steps)
     };
-
-    // Pass 1: render, find the visible pixels.
-    let (mut content, mut opaque, mut kept, mut kept_bytes) = (None, true, HashMap::new(), 0usize);
-    for (f, &n) in tl.numbers.iter().enumerate() {
-        if !tick(1) {
-            return Err(Error::Cancelled);
-        }
-        let (shot, full) = shoot(&video.comp_frame(comp, c.frame_rate.tick_of(n)));
-        opaque &= full;
-        content = union(content, shot.rect);
-        if kept_bytes + shot.rgba.len() <= KEEP_BYTES {
-            kept_bytes += shot.rgba.len();
-            kept.insert(f as u32, shot);
-        }
-    }
-    let content = content.ok_or_else(|| Error::Format("the composition shows nothing in the exported frames".into()))?;
-    // Opaque only when every frame covers the whole content rectangle.
-    let opaque = opaque && content == Rect { x: 0, y: 0, w: c.width, h: c.height };
     let mut slot_list = Vec::with_capacity(found.len());
     for s in found {
         slot_list.push(slot_data(src, &video, comp, &tl, s, o.scale, &mut || tick(1))?);
     }
-    let mask_sizes: Vec<(u32, u32)> = slot_list.iter().filter(|s| !s.masks.is_empty()).map(|s| s.mask_size).collect();
-    let layout = plan_layout(content, o, !opaque, &mask_sizes)?;
-
-    // Pass 2: pictures to the encoder.
-    let starts = tl.chunk_starts(((o.chunk_seconds.clamp(0.1, 60.0) * fps).round() as u32).max(1));
-    let params = VideoParams {
-        width: layout.coded.0,
-        height: layout.coded.1,
-        fps_num,
-        fps_den,
-        frames,
-        chunk_starts: starts.clone(),
-        quality: o.quality,
-        crf: o.crf,
-        x265: o.x265.clone(),
-        threads: o.threads,
+    let job = Job { canvas: (c.width, c.height), name: src.project.item(comp).map(|it| it.name.clone()), tl: &tl, fps, slots: &slot_list, o };
+    let mut render = |f: u32| -> Result<Image> {
+        let n = *tl.numbers.get(f as usize).ok_or_else(|| Error::Format("frame out of range".into()))?;
+        Ok(video.comp_frame(comp, c.frame_rate.tick_of(n)))
     };
-    let mut source = Frames { video: &video, comp, rate: c.frame_rate, numbers: &tl.numbers, kept, content, layout: &layout, slots: &slot_list };
-    let encoded = encode::encode(o.encoder, &params, &mut |f| {
-        if !tick(1) {
-            return Err(Error::Cancelled);
+    let sound = || {
+        if o.audio_kbps > 0 && effectcraft_render::audio::comp_has_audio(src.project, comp) {
+            audio::encode(&mix(src, comp, c, &tl, (fps.0, fps.1)), o.audio_kbps)
+        } else {
+            None
         }
-        source.picture(f)
-    })?;
-    drop(source);
-
-    let sound = if o.audio_kbps > 0 && effectcraft_render::audio::comp_has_audio(src.project, comp) {
-        audio::encode(&mix(src, comp, c, &tl, (fps_num, fps_den)), o.audio_kbps)
-    } else {
-        None
     };
-    let plan = Plan { project: src.project, comp, o, tl: &tl, layout: &layout, content, slots: &slot_list, fps, starts: &starts };
-    plan.assemble(encoded, sound)
+    job.write(&mut render, sound, &mut tick)
+}
+
+fn check_options(o: &Options) -> Result<()> {
+    if !(o.scale.is_finite() && o.scale > 0.0 && o.scale <= 2.0) || !(o.alpha_scale == 0.5 || o.alpha_scale == 1.0) {
+        return Err(Error::Format("`scale` is above 0 and at most 2, `alphaScale` 0.5 or 1".into()));
+    }
+    Ok(())
+}
+
+/// Frames that come from somewhere else than a comp (an animated picture, a frame sequence):
+/// `frames` pictures of the canvas at `fps_num / fps_den`, played as one animation, `main`.
+pub struct FrameInput<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub frames: u32,
+    pub looped: bool,
+    pub name: Option<String>,
+    /// Frame `f` as a premultiplied image of the canvas. It is asked for in ascending order,
+    /// twice (once to find the visible pixels, once to encode), except for frames kept in
+    /// memory in between.
+    pub render: &'a mut dyn FnMut(u32) -> Result<Image>,
+}
+
+/// Write frames as a `.wvap` file with one animation, `main`, no audio, events or slots.
+/// `animations`, `events`, `span`, `every_nth` and `audio_kbps` of `o` are not used.
+pub fn export_frames(input: FrameInput, o: &Options, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Written> {
+    check_options(o)?;
+    if input.frames == 0 || input.fps_num == 0 || input.fps_den == 0 || input.width == 0 || input.height == 0 {
+        return Err(Error::Format("no frames, no frame rate or an empty canvas".into()));
+    }
+    let n = input.frames;
+    let tl = Timeline {
+        numbers: (0..n as i64).collect(),
+        nth: 1,
+        segments: vec![timeline::Segment { comp_first: 0, file_first: 0, frames: n }],
+        animations: vec![timeline::FileAnimation { key: timeline::DEFAULT_KEY.into(), first: 0, last: n - 1, looped: input.looped, next: None }],
+        events: vec![],
+    };
+    let fps = (input.fps_num, input.fps_den, input.fps_num as f64 / input.fps_den as f64);
+    let job = Job { canvas: (input.width, input.height), name: input.name, tl: &tl, fps, slots: &[], o };
+    let steps = n as usize * 2;
+    let mut done = 0usize;
+    let mut tick = |k: usize| {
+        done += k;
+        progress(done, steps)
+    };
+    job.write(input.render, || None, &mut tick)
+}
+
+/// One file to write: the canvas, the frames' timeline and slots, and the options.
+struct Job<'a> {
+    canvas: (u32, u32),
+    name: Option<String>,
+    tl: &'a Timeline,
+    /// Frame rate numerator, denominator and value.
+    fps: (u32, u32, f64),
+    slots: &'a [SlotData],
+    o: &'a Options,
+}
+
+impl Job<'_> {
+    /// Find the visible pixels, lay the picture out, encode, add the audio and seal the file.
+    fn write(
+        &self,
+        render: &mut dyn FnMut(u32) -> Result<Image>,
+        sound: impl FnOnce() -> Option<audio::Audio>,
+        tick: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Written> {
+        let (o, tl) = (self.o, self.tl);
+        let frames = tl.frames();
+        // Pass 1: render, find the visible pixels.
+        let (mut content, mut opaque, mut kept, mut kept_bytes) = (None, true, HashMap::new(), 0usize);
+        for f in 0..frames {
+            if !tick(1) {
+                return Err(Error::Cancelled);
+            }
+            let img = render(f)?;
+            if (img.width, img.height) != self.canvas {
+                return Err(Error::Format("a frame is not the size of the canvas".into()));
+            }
+            let (shot, full) = shoot(&img);
+            opaque &= full;
+            content = union(content, shot.rect);
+            if kept_bytes + shot.rgba.len() <= KEEP_BYTES {
+                kept_bytes += shot.rgba.len();
+                kept.insert(f, shot);
+            }
+        }
+        let content = content.ok_or_else(|| Error::Format("the composition shows nothing in the exported frames".into()))?;
+        // Opaque only when every frame covers the whole content rectangle.
+        let opaque = opaque && content == Rect { x: 0, y: 0, w: self.canvas.0, h: self.canvas.1 };
+        let mask_sizes: Vec<(u32, u32)> = self.slots.iter().filter(|s| !s.masks.is_empty()).map(|s| s.mask_size).collect();
+        let layout = plan_layout(content, o, !opaque, &mask_sizes)?;
+
+        // Pass 2: pictures to the encoder.
+        let (fps_num, fps_den, fps) = self.fps;
+        let starts = tl.chunk_starts(((o.chunk_seconds.clamp(0.1, 60.0) * fps).round() as u32).max(1));
+        let params = VideoParams {
+            width: layout.coded.0,
+            height: layout.coded.1,
+            fps_num,
+            fps_den,
+            frames,
+            chunk_starts: starts.clone(),
+            quality: o.quality,
+            crf: o.crf,
+            x265: o.x265.clone(),
+            threads: o.threads,
+        };
+        let mut source = Frames { render, kept, content, layout: &layout, slots: self.slots };
+        let encoded = encode::encode(o.encoder, &params, &mut |f| {
+            if !tick(1) {
+                return Err(Error::Cancelled);
+            }
+            source.picture(f)
+        })?;
+        drop(source);
+        let plan = Plan { canvas: self.canvas, name: self.name.clone(), o, tl, layout: &layout, content, slots: self.slots, fps, starts: &starts };
+        plan.assemble(encoded, sound())
+    }
 }
 
 /// What the file holds, before its chunks are filled.
 struct Plan<'a> {
-    project: &'a Project,
-    comp: ItemId,
+    canvas: (u32, u32),
+    name: Option<String>,
     o: &'a Options,
     tl: &'a Timeline,
     layout: &'a Layout,
@@ -481,9 +559,8 @@ struct Plan<'a> {
 impl Plan<'_> {
     /// Share the samples and packets out to the chunks, write the manifest and seal the file.
     fn assemble(&self, encoded: encode::Encoded, sound: Option<audio::Audio>) -> Result<Written> {
-        let Plan { project, comp, o, tl, layout, content, slots: slot_list, fps, starts } = *self;
+        let Plan { canvas, ref name, o, tl, layout, content, slots: slot_list, fps, starts } = *self;
         let frames = tl.frames();
-        let c = project.comp(comp).ok_or_else(|| Error::Format("composition not found".into()))?;
         let spans = chunk_spans(starts, frames);
         let total_packets = sound.as_ref().map_or(0, |a| a.packets.len()) as u64;
         let pre_skip = sound.as_ref().map_or(0, |a| a.pre_skip);
@@ -532,14 +609,13 @@ impl Plan<'_> {
             Value::Null,
             |a| json!({"codec": "opus", "sampleRate": audio::RATE, "channels": a.channels, "preSkip": a.pre_skip, "frameSamples": audio::PACKET}),
         );
-        let name = project.item(comp).map(|it| it.name.clone());
         let manifest = |spans: &[(u64, u64)]| -> Value {
             json!({
                 "format": "wvap",
                 "version": 1,
                 "compositionId": name,
-                "width": c.width,
-                "height": c.height,
+                "width": canvas.0,
+                "height": canvas.1,
                 "fps": fps,
                 "frameCount": frames,
                 "contentRect": content.json(),

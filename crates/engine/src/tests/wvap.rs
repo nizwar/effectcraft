@@ -88,7 +88,7 @@ fn bad_parameters_are_errors() {
     s.execute_checked("file.setWanimKey", json!({"key": KEY})).unwrap();
     let path = tmp("bad.wvap");
     for (p, msg) in [
-        (json!({"scale": 1.5}), "`scale`"),
+        (json!({"scale": 2.5}), "`scale`"),
         (json!({"alphaScale": 0.7}), "`alphaScale`"),
         (json!({"quality": "best"}), "`quality`"),
         (json!({"encoder": "ffmpeg"}), "`encoder`"),

@@ -561,7 +561,7 @@ fn export_wvap_form(s: &effectcraft_engine::Session) -> (String, Vec<Field>) {
                 &[("x265 when installed, else built in", json!("auto")), ("x265", json!("x265")), ("Built in", json!("builtin"))],
                 0,
             ),
-            Field::num("scale", "Video size (0-1)", 1.0),
+            Field::num("scale", "Video size (0-2)", 1.0),
             Field::choice("alphaScale", "Alpha size", &[("Half", json!(0.5)), ("Full", json!(1.0))], 0),
             Field::bool("workArea", "Work area only", false),
         ],
