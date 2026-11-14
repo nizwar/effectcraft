@@ -22,12 +22,12 @@ const MAX_MANIFEST: usize = 64 << 20;
 pub const ANIMATIONS_VERSION: u16 = 3;
 
 /// Raw DEFLATE (RFC 1951, no zlib or gzip header), as version 3 stores its manifest and scene.
-pub(crate) fn deflate(bytes: &[u8]) -> Vec<u8> {
+pub fn deflate(bytes: &[u8]) -> Vec<u8> {
     miniz_oxide::deflate::compress_to_vec(bytes, 9)
 }
 
 /// Inflate a raw DEFLATE stream of at most `limit` bytes.
-pub(crate) fn inflate(bytes: &[u8], limit: usize) -> Result<Vec<u8>> {
+pub fn inflate(bytes: &[u8], limit: usize) -> Result<Vec<u8>> {
     miniz_oxide::inflate::decompress_to_vec_with_limit(bytes, limit).map_err(|_| Error::Format("a block could not be inflated".into()))
 }
 
@@ -59,6 +59,12 @@ impl Key {
 
     pub fn is_custom(&self) -> bool {
         self.custom
+    }
+
+    /// The cipher of a file with this header, its file key derived with the HKDF `info` of its
+    /// format (`.wanim` and `.wvap` share keys but never a file key).
+    pub fn cipher(&self, header: [u8; HEADER_LEN], info: &[u8]) -> Result<BlockCipher> {
+        BlockCipher::with_info(&self.bytes, header, info)
     }
 }
 
@@ -104,7 +110,10 @@ impl Nonces {
     }
 }
 
-struct BlockCipher {
+/// AES-256-GCM over the blocks of one file: the file key is HKDF-SHA256 of the master key with
+/// the header's salt (bytes 16..32), block `i` uses the nonce `noncePrefix ‖ u32(i)` (the
+/// prefix is bytes 32..40) and the associated data `header ‖ u32(i)`, its 16-byte tag at the end.
+pub struct BlockCipher {
     cipher: Aes256Gcm,
     header: [u8; HEADER_LEN],
     nonce_prefix: [u8; 8],
@@ -112,9 +121,14 @@ struct BlockCipher {
 
 impl BlockCipher {
     fn new(key: &[u8; 32], header: [u8; HEADER_LEN]) -> Result<BlockCipher> {
+        BlockCipher::with_info(key, header, HKDF_INFO)
+    }
+
+    /// The cipher for `header` under the master `key`, with the HKDF `info` of the format.
+    pub fn with_info(key: &[u8; 32], header: [u8; HEADER_LEN], info: &[u8]) -> Result<BlockCipher> {
         let salt = header.get(16..32).ok_or_else(|| Error::Format("short header".into()))?;
         let mut file_key = [0u8; 32];
-        Hkdf::<Sha256>::new(Some(salt), key).expand(HKDF_INFO, &mut file_key).map_err(|e| Error::Crypto(e.to_string()))?;
+        Hkdf::<Sha256>::new(Some(salt), key).expand(info, &mut file_key).map_err(|e| Error::Crypto(e.to_string()))?;
         let cipher = Aes256Gcm::new_from_slice(&file_key).map_err(|e| Error::Crypto(e.to_string()))?;
         let mut nonce_prefix = [0u8; 8];
         nonce_prefix.copy_from_slice(header.get(32..40).ok_or_else(|| Error::Format("short header".into()))?);
@@ -131,12 +145,14 @@ impl BlockCipher {
         (nonce, aad)
     }
 
-    fn seal(&self, index: u32, plain: &[u8]) -> Result<Vec<u8>> {
+    /// Encrypt block `index`: ciphertext followed by the tag.
+    pub fn seal(&self, index: u32, plain: &[u8]) -> Result<Vec<u8>> {
         let (nonce, aad) = self.nonce_aad(index);
         self.cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad: &aad }).map_err(|_| Error::Crypto("encryption failed".into()))
     }
 
-    fn open(&self, index: u32, sealed: &[u8]) -> Result<Vec<u8>> {
+    /// Decrypt block `index`; a failed tag check (wrong key, changed bytes) is an error.
+    pub fn open(&self, index: u32, sealed: &[u8]) -> Result<Vec<u8>> {
         let (nonce, aad) = self.nonce_aad(index);
         self.cipher
             .decrypt(Nonce::from_slice(&nonce), Payload { msg: sealed, aad: &aad })

@@ -1606,6 +1606,7 @@ dependencies = [
  "effectcraft-time",
  "effectcraft-track",
  "effectcraft-wanim",
+ "effectcraft-wvap",
  "exr",
  "image",
  "kurbo",
@@ -2112,6 +2113,29 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "effectcraft-wvap"
+version = "0.21.0"
+dependencies = [
+ "effectcraft-color",
+ "effectcraft-effects",
+ "effectcraft-geom",
+ "effectcraft-hevcenc",
+ "effectcraft-keyframe",
+ "effectcraft-opusenc",
+ "effectcraft-path",
+ "effectcraft-project",
+ "effectcraft-raster",
+ "effectcraft-render",
+ "effectcraft-time",
+ "effectcraft-wanim",
+ "filmcraft-hevc",
+ "image",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

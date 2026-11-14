@@ -1,0 +1,31 @@
+[package]
+name = "effectcraft-wvap"
+description = "Export compositions as .wvap video animations: HEVC frames with their colour and alpha side by side, Opus audio, animations played by key, events and slots, encrypted with AES-256-GCM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+effectcraft-time = { workspace = true }
+effectcraft-geom = { workspace = true }
+effectcraft-keyframe = { workspace = true }
+effectcraft-project = { workspace = true }
+effectcraft-path = { workspace = true }
+effectcraft-raster = { workspace = true }
+effectcraft-effects = { workspace = true }
+effectcraft-render = { workspace = true }
+effectcraft-wanim = { workspace = true }
+effectcraft-hevcenc = { workspace = true }
+effectcraft-opusenc = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+effectcraft-color = { workspace = true }
+filmcraft-hevc = { workspace = true }
+sha2 = { workspace = true }
+image = { workspace = true, features = ["png"] }

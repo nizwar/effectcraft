@@ -51,7 +51,7 @@ use serde_json::{Value, json};
 
 pub use animations::{AnimationsOptions, Clip, write_animations};
 pub use atlas::AtlasFormat;
-pub use container::{Header, Key, Nonces, Scene, read_header};
+pub use container::{BlockCipher, Header, Key, Nonces, Scene, read_header};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

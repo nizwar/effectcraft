@@ -26,6 +26,7 @@ effectcraft-track = { workspace = true }
 effectcraft-model = { workspace = true }
 effectcraft-lottie = { workspace = true }
 effectcraft-wanim = { workspace = true }
+effectcraft-wvap = { workspace = true }
 effectcraft-interchange = { workspace = true }
 effectcraft-psd = { workspace = true }
 effectcraft-aep = { workspace = true }

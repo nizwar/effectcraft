@@ -595,6 +595,7 @@ File
     After Effects Project... | file.exportAep
     Lottie JSON... | file.exportLottie
     WANIM... | file.exportWanim
+    WVAP... | file.exportWvap
     Essential Graphics Template... | essential.exportTemplate
   ---
   Find | app.find
