@@ -109,7 +109,7 @@ fn options(s: &Session, p: &Value, comp: &effectcraft_project::Comp) -> Result<O
         return Err(bad(CMD, "`workArea` and `animations` both say which frames to export: pass one of them"));
     }
     o.events = events(comp, p)?;
-    o.scale = number(p, "scale", 0.01, 1.0)?.unwrap_or(1.0);
+    o.scale = number(p, "scale", 0.01, 2.0)?.unwrap_or(1.0);
     o.alpha_scale = match number(p, "alphaScale", 0.5, 1.0)? {
         None => 0.5,
         Some(a) if a == 0.5 || a == 1.0 => a,
@@ -181,7 +181,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "WVAP...",
         ["File", "Export"],
         None,
-        "{comp?, path (.wvap), animations?: [{key, firstFrame, lastFrame, loop?, next?}] | \"markers\" (default one animation `main`), events?: [{frame, name}] | \"markers\" (default: comp markers commented event:<name>), quality?: \"small\" | \"balanced\" | \"high\" (default balanced), crf?: number (x265 CRF or built-in QP, overrides quality), encoder?: \"auto\" | \"x265\" | \"builtin\" (default auto: x265 when installed), x265?: path, scale?: number (0-1, video size), alphaScale?: 0.5 | 1 (default 0.5), everyNthFrame?: int, workArea?: bool, chunkSeconds?: number (default 2), audioKbps?: int (default 64; 0 leaves the audio out), key?: 64 hex characters (custom key; default the official .wanim key)}",
+        "{comp?, path (.wvap), animations?: [{key, firstFrame, lastFrame, loop?, next?}] | \"markers\" (default one animation `main`), events?: [{frame, name}] | \"markers\" (default: comp markers commented event:<name>), quality?: \"small\" | \"balanced\" | \"high\" (default balanced), crf?: number (x265 CRF or built-in QP, overrides quality), encoder?: \"auto\" | \"x265\" | \"builtin\" (default auto: x265 when installed), x265?: path, scale?: number (0-2, video size; above 1 keeps thin coloured details), alphaScale?: 0.5 | 1 (default 0.5), everyNthFrame?: int, workArea?: bool, chunkSeconds?: number (default 2), audioKbps?: int (default 64; 0 leaves the audio out), key?: 64 hex characters (custom key; default the official .wanim key)}",
         has_comp,
         export_wvap
     )]

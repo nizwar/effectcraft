@@ -372,7 +372,7 @@ fn a_video_above_level_4_1_names_a_scale_that_fits() {
     let mut o = opts(false);
     o.scale = 0.87;
     assert!(export(&src(&p), cid, &o, &mut |_, _| true).is_ok());
-    for bad in [0.0, -1.0, 1.5, f64::NAN] {
+    for bad in [0.0, -1.0, 2.5, f64::NAN] {
         o.scale = bad;
         assert!(export(&src(&p), cid, &o, &mut |_, _| true).is_err());
     }
@@ -660,4 +660,47 @@ fn full_screen_effect() -> (Project, ItemId) {
         layers.extend([title, card, ribbon, burst]);
         layers
     })
+}
+
+#[test]
+fn frames_from_elsewhere_are_one_animation() {
+    let mut render = |f: u32| -> crate::Result<effectcraft_raster::Image> {
+        let mut img = effectcraft_raster::Image::new(48, 32);
+        for (i, p) in img.data.iter_mut().enumerate() {
+            let (x, y) = (i % 48, i / 48);
+            if (f as usize..f as usize + 10).contains(&x) && (8..24).contains(&y) {
+                *p = [0.4, 0.16, 0.08, 0.8];
+            }
+        }
+        Ok(img)
+    };
+    let input = crate::FrameInput { width: 48, height: 32, fps_num: 30, fps_den: 1, frames: 12, looped: false, name: Some("bar".into()), render: &mut render };
+    let w = crate::export_frames(input, &opts(false), &mut |_, _| true).unwrap();
+    let f = crate::open(&w.file, &key_bytes(KEY_HEX)).unwrap();
+    let m = &f.manifest;
+    assert_eq!((m["width"].as_u64(), m["frameCount"].as_u64(), m["fps"].as_f64()), (Some(48), Some(12), Some(30.0)));
+    assert_eq!(m["animations"], serde_json::json!([{"key": "main", "firstFrame": 0, "lastFrame": 11, "loop": false}]));
+    assert_eq!(m["contentRect"], serde_json::json!([0, 8, 21, 16]));
+    assert!(m["audio"].is_null() && m["slots"].as_array().unwrap().is_empty());
+    assert_eq!(decode(&f).len(), 12);
+}
+
+#[test]
+fn frames_from_elsewhere_carry_their_sound() {
+    let mut render = |_: u32| -> crate::Result<effectcraft_raster::Image> {
+        let mut img = effectcraft_raster::Image::new(32, 32);
+        img.data.iter_mut().for_each(|p| *p = [0.3, 0.2, 0.1, 1.0]);
+        Ok(img)
+    };
+    // 0.4 s of a 440 Hz tone, left only: stereo stays stereo.
+    let stereo: Vec<f32> = (0..19_200).flat_map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5, 0.0]).collect();
+    let input = crate::FrameInput { width: 32, height: 32, fps_num: 30, fps_den: 1, frames: 12, looped: false, name: None, render: &mut render };
+    let w = crate::export_frames_with_audio(input, &stereo, &opts(false), &mut |_, _| true).unwrap();
+    let f = crate::open(&w.file, &key_bytes(KEY_HEX)).unwrap();
+    let a = &f.manifest["audio"];
+    assert_eq!((a["codec"].as_str(), a["sampleRate"].as_u64(), a["channels"].as_u64()), (Some("opus"), Some(48_000), Some(2)));
+    assert!(w.audio_bytes > 0);
+    let silent = crate::FrameInput { width: 32, height: 32, fps_num: 30, fps_den: 1, frames: 12, looped: false, name: None, render: &mut render };
+    let w = crate::export_frames_with_audio(silent, &[0.0; 9_600], &opts(false), &mut |_, _| true).unwrap();
+    assert!(crate::open(&w.file, &key_bytes(KEY_HEX)).unwrap().manifest["audio"].is_null());
 }

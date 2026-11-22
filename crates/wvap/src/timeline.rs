@@ -212,6 +212,40 @@ impl Timeline {
     }
 }
 
+/// A constant frame rate for frames shown for `delays_ms` each (an animated picture), and how
+/// many frames of that rate each one covers (a held frame is repeated, which costs the video
+/// almost nothing). The lowest common rate (24, 25, 30, 50 or 60 a second, or one frame per
+/// delay) is taken whose frame times are within a quarter of a frame of every
+/// picture's start and of the end, without dropping a picture; else one frame per greatest
+/// common divisor of the delays. Returns `(numerator, denominator, frames per picture)`.
+pub fn rate_for_delays(delays_ms: &[u32]) -> (u32, u32, Vec<u32>) {
+    let mut bounds = vec![0u64];
+    for &d in delays_ms {
+        bounds.push(bounds.last().copied().unwrap_or(0) + d.max(1) as u64);
+    }
+    let gcd = |a: u32, b: u32| {
+        let (mut a, mut b) = (a, b);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let step = delays_ms.iter().fold(0, |g, &d| gcd(g, d.max(1))).max(1);
+    let mut candidates: Vec<(u32, u32)> = vec![(24, 1), (25, 1), (30, 1), (50, 1), (60, 1)];
+    candidates.extend(delays_ms.iter().map(|&d| (1000, d.max(1))));
+    candidates.sort_by(|a, b| (a.0 as u64 * b.1 as u64).cmp(&(b.0 as u64 * a.1 as u64)));
+    let frames_at = |ms: u64, (n, d): (u32, u32)| -> u64 { (ms * n as u64 + 500 * d as u64) / (1000 * d as u64) };
+    for c in candidates {
+        let period = 1000.0 * c.1 as f64 / c.0 as f64;
+        let fits = bounds.iter().all(|&ms| (ms as f64 - frames_at(ms, c) as f64 * period).abs() <= period / 4.0);
+        let spans: Vec<u32> = bounds.windows(2).map(|w| (frames_at(w[1], c) - frames_at(w[0], c)) as u32).collect();
+        if fits && spans.iter().all(|&s| s > 0) {
+            return (c.0, c.1, spans);
+        }
+    }
+    (1000, step, delays_ms.iter().map(|&d| (d.max(1) / step).max(1)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use effectcraft_project::Marker;
@@ -225,6 +259,19 @@ mod tests {
 
     fn anim(key: &str, first: i64, last: i64, looped: bool, next: Option<&str>) -> Animation {
         Animation { key: key.into(), first, last, looped, next: next.map(str::to_string) }
+    }
+
+    #[test]
+    fn animated_picture_delays_get_the_lowest_rate_that_fits() {
+        // 30 frames a second rounded to milliseconds, with held frames.
+        let (n, d, spans) = rate_for_delays(&[33, 34, 33, 67, 33, 700, 167]);
+        assert_eq!((n, d), (30, 1));
+        assert_eq!(spans, vec![1, 1, 1, 2, 1, 21, 5]);
+        // 70 ms frames and a longer last one: one frame per 70 ms.
+        let (n, d, spans) = rate_for_delays(&[70, 70, 70, 150]);
+        assert_eq!((n, d, spans), (1000, 70, vec![1, 1, 1, 2]));
+        assert_eq!(rate_for_delays(&[55, 55]), (1000, 55, vec![1, 1]));
+        assert_eq!(rate_for_delays(&[40, 40]), (25, 1, vec![1, 1]));
     }
 
     #[test]
