@@ -11,6 +11,9 @@
 //!     frames.rgba 720 1280 343 30 1 out.wvap --crf 30 --alpha-scale 0.5 --scale 1 --loop
 //! ```
 //!
+//! `--audio sound.f32` adds a sound track: interleaved stereo 32-bit float samples at 48 kHz, sample 0
+//! played with frame 0, encoded as Opus at `--audio-kbps` (64). `--threads` caps the encoder (4).
+//!
 //! Prints one JSON line: the file and video bytes, the coded size, the bit rate, and the PSNR of
 //! the drawn frames against the source (premultiplied RGBA, the worst frame and the mean).
 
@@ -18,7 +21,7 @@ use std::fs;
 
 use effectcraft_raster::Image;
 use effectcraft_wvap::reference::{self, Decoded, Regions};
-use effectcraft_wvap::{EncoderChoice, FrameInput, Key, Nonces, Opened, Options, export_frames, open};
+use effectcraft_wvap::{EncoderChoice, FrameInput, Key, Nonces, Opened, Options, export_frames_with_audio, open};
 
 struct Args {
     frames: String,
@@ -32,6 +35,9 @@ struct Args {
     scale: f64,
     looped: bool,
     map: Option<String>,
+    audio: Option<String>,
+    audio_kbps: u32,
+    threads: u32,
 }
 
 fn args() -> Args {
@@ -52,6 +58,9 @@ fn args() -> Args {
         scale: flag("--scale", 1.0),
         looped: a.iter().any(|s| s == "--loop"),
         map: a.iter().position(|s| s == "--map").map(|i| a[i + 1].clone()),
+        audio: a.iter().position(|s| s == "--audio").map(|i| a[i + 1].clone()),
+        audio_kbps: flag("--audio-kbps", 64.0) as u32,
+        threads: flag("--threads", 4.0) as u32,
     }
 }
 
@@ -144,12 +153,16 @@ fn main() {
     o.crf = Some(a.crf);
     o.alpha_scale = a.alpha_scale;
     o.scale = a.scale;
-    o.audio_kbps = 0;
-    o.threads = Some(4);
+    o.audio_kbps = a.audio_kbps;
+    o.threads = Some(a.threads);
+    let stereo: Vec<f32> = match &a.audio {
+        Some(path) => fs::read(path).expect("audio file").chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+        None => Vec::new(),
+    };
     let name = std::path::Path::new(&a.out).file_stem().map(|s| s.to_string_lossy().into_owned());
     let mut render = |f: u32| Ok(image(a.width, a.height, &frames.get(f)));
     let input = FrameInput { width: a.width, height: a.height, fps_num: a.fps.0, fps_den: a.fps.1, frames: a.count, looped: a.looped, name, render: &mut render };
-    let written = export_frames(input, &o, &mut |_, _| true).expect("export");
+    let written = export_frames_with_audio(input, &stereo, &o, &mut |_, _| true).expect("export");
     fs::write(&a.out, &written.file).expect("write");
 
     let opened = open(&written.file, &key_bytes(&hex)).expect("reads back");
@@ -158,7 +171,7 @@ fn main() {
     let (worst, at) = scores.iter().enumerate().fold((f64::MAX, 0), |m, (i, &s)| if s < m.0 { (s, i) } else { m });
     let mean = scores.iter().sum::<f64>() / scores.len() as f64;
     println!(
-        "{{\"bytes\":{},\"videoBytes\":{},\"coded\":[{},{}],\"averageKbps\":{},\"peakKbps\":{},\"crf\":{},\"alphaScale\":{},\"scale\":{},\"worstPsnr\":{:.2},\"worstFrame\":{},\"meanPsnr\":{:.2}}}",
-        written.file.len(), written.video_bytes, written.coded.0, written.coded.1, written.average_kbps, written.peak_kbps, a.crf, a.alpha_scale, a.scale, worst, at, mean
+        "{{\"bytes\":{},\"audioBytes\":{},\"videoBytes\":{},\"coded\":[{},{}],\"averageKbps\":{},\"peakKbps\":{},\"crf\":{},\"alphaScale\":{},\"scale\":{},\"worstPsnr\":{:.2},\"worstFrame\":{},\"meanPsnr\":{:.2}}}",
+        written.file.len(), written.audio_bytes, written.video_bytes, written.coded.0, written.coded.1, written.average_kbps, written.peak_kbps, a.crf, a.alpha_scale, a.scale, worst, at, mean
     );
 }

@@ -51,7 +51,7 @@ pub mod yuv;
 pub use container::{Header, Opened, open, read_header};
 pub use effectcraft_wanim::{Key, Nonces};
 pub use encode::{EncoderChoice, EncoderKind, Quality};
-pub use export::{FrameInput, Options, Source, Written, export, export_frames};
+pub use export::{FrameInput, Options, Source, Written, export, export_frames, export_frames_with_audio};
 pub use timeline::{Animation, Event};
 
 #[derive(Debug, thiserror::Error)]

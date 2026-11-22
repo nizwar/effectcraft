@@ -447,6 +447,13 @@ pub struct FrameInput<'a> {
 /// Write frames as a `.wvap` file with one animation, `main`, no audio, events or slots.
 /// `animations`, `events`, `span`, `every_nth` and `audio_kbps` of `o` are not used.
 pub fn export_frames(input: FrameInput, o: &Options, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Written> {
+    export_frames_with_audio(input, &[], o, progress)
+}
+
+/// [`export_frames`] with a sound track: `stereo` is interleaved stereo at 48 kHz, its sample 0
+/// played with frame 0, encoded as Opus at `audio_kbps` of `o` (mono when both channels are the
+/// same). Empty or silent samples, or `audio_kbps` 0, leave the audio out.
+pub fn export_frames_with_audio(input: FrameInput, stereo: &[f32], o: &Options, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<Written> {
     check_options(o)?;
     if input.frames == 0 || input.fps_num == 0 || input.fps_den == 0 || input.width == 0 || input.height == 0 {
         return Err(Error::Format("no frames, no frame rate or an empty canvas".into()));
@@ -467,7 +474,8 @@ pub fn export_frames(input: FrameInput, o: &Options, progress: &mut dyn FnMut(us
         done += k;
         progress(done, steps)
     };
-    job.write(input.render, || None, &mut tick)
+    let sound = || if o.audio_kbps > 0 && !stereo.is_empty() { audio::encode(stereo, o.audio_kbps) } else { None };
+    job.write(input.render, sound, &mut tick)
 }
 
 /// One file to write: the canvas, the frames' timeline and slots, and the options.
